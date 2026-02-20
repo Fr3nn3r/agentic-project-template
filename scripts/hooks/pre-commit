@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Pre-commit hook: secret scanning
+# =============================================================================
+# Scans staged files for common secret patterns. Zero dependencies, runs in <50ms.
+# Install: make setup (or: git config core.hooksPath scripts/hooks)
+# =============================================================================
+
+set -euo pipefail
+
+# Only scan staged file contents (not the whole repo)
+STAGED=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null)
+[ -z "$STAGED" ] && exit 0
+
+# Skip binary files, lock files, and this hook itself
+STAGED=$(echo "$STAGED" | grep -vE '\.(png|jpg|jpeg|gif|ico|woff2?|ttf|eot|pdf|lock|zip|tar|gz)$' | grep -v 'scripts/hooks/pre-commit' || true)
+[ -z "$STAGED" ] && exit 0
+
+# Patterns that indicate real secrets (not placeholder values)
+PATTERNS=(
+  'eyJhbGciOi'                          # JWT token prefix (base64 of {"alg":)
+  'sk-proj-[A-Za-z0-9]'                 # OpenAI project key
+  'sk-ant-api[A-Za-z0-9]'               # Anthropic API key
+  'pcsk_[A-Za-z0-9]'                    # Pinecone API key
+  'apify_api_[A-Za-z0-9]'               # Apify API key
+  'ghp_[A-Za-z0-9]'                     # GitHub personal access token
+  'gho_[A-Za-z0-9]'                     # GitHub OAuth token
+  'AKIA[0-9A-Z]{16}'                    # AWS access key ID
+)
+
+FOUND=0
+
+for pattern in "${PATTERNS[@]}"; do
+  # Search staged content only (what's about to be committed)
+  MATCHES=$(git diff --cached -U0 --no-color -- $STAGED 2>/dev/null \
+    | grep -nE "^\+" \
+    | grep -E "$pattern" \
+    | grep -vE '^\+\+\+' \
+    | grep -vE '\.example|placeholder|your-|CHANGEME|TODO' \
+    || true)
+
+  if [ -n "$MATCHES" ]; then
+    if [ "$FOUND" -eq 0 ]; then
+      echo ""
+      echo "SECRET DETECTED in staged changes:"
+      echo "-----------------------------------"
+    fi
+    echo "$MATCHES"
+    FOUND=1
+  fi
+done
+
+if [ "$FOUND" -eq 1 ]; then
+  echo ""
+  echo "Remove the secret, then stage and commit again."
+  echo "If this is a false positive, commit with: git commit --no-verify"
+  echo ""
+  exit 1
+fi
+
+exit 0
